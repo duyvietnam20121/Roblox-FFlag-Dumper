@@ -67,10 +67,15 @@ struct Anchor {
 struct Config {
     // Landmarks (--anchor Name=Value, repeatable). Any of them can locate the layout;
     // at most kMaxAnchors; see RequiredMatches() for how many must match.
-    std::vector<Anchor> anchors = {{"BatchThumbnailMinWaitMs", 15}, {"StreamingSafeMemWatermarkMB", 100}};
-    // True while the list above is the built-in default. Defaults are "soft": either one can
-    // locate the layout and one matching value is enough, so a Roblox update that changes one
-    // default does not break the tool. Landmarks given with --anchor are strict (RequiredMatches).
+    // Defaults: stable across 4 Roblox versions (see tools/pick_anchors.py). The first two are also the
+    // ones proven on real runs; the other two have rarer values.
+    std::vector<Anchor> anchors = {{"BatchThumbnailMinWaitMs", 15},
+                                   {"StreamingSafeMemWatermarkMB", 100},
+                                   {"AnimationClipPlaybackFrozenCacheBytes", 16000000},
+                                   {"AECRingBufferSizeTenthsMs", 520}};
+    // True while the list above is the built-in default. Defaults are "soft": any of them can
+    // locate the layout and only some must match (2 of 4, 1 of 2), so a Roblox update that changes
+    // a default does not break the tool. Landmarks given with --anchor are strict (RequiredMatches).
     bool defaultAnchors = true;
     bool collectSkipped = false;                         // keep details of skipped entries (--dump-skipped)
     bool discover = true;                                // name-based fallback (--no-discover)
@@ -736,7 +741,8 @@ private:
                 if (value && *value == anchor.value) ++matches;
             }
             const std::size_t required =
-                config_.defaultAnchors ? 1 : RequiredMatches(config_.anchors.size());
+                config_.defaultAnchors ? (config_.anchors.size() >= 3 ? 2 : 1)
+                                       : RequiredMatches(config_.anchors.size());
             Note("anchors matched " + std::to_string(matches) + "/" + std::to_string(config_.anchors.size()) +
                  " (need " + std::to_string(required) + ")");
             if (matches < required) return false;

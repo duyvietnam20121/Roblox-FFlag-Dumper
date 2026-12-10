@@ -49,8 +49,10 @@ Exit codes: `0` ok, `1` cannot attach, `2` map not found, `3` dump/IO failure, `
 A landmark is an integer flag whose value you know. The tool finds the flag map by looking for it and
 learns the two structure offsets from where its value lives.
 
-- **Defaults:** `BatchThumbnailMinWaitMs=15` and `StreamingSafeMemWatermarkMB=100`. Either one is enough, so a
-  Roblox update that changes one of them does not break the tool.
+- **Defaults:** `BatchThumbnailMinWaitMs=15`, `StreamingSafeMemWatermarkMB=100`,
+  `AnimationClipPlaybackFrozenCacheBytes=16000000` and `AECRingBufferSizeTenthsMs=520` - all four kept their value
+  across 4 Roblox versions (checked with `tools/pick_anchors.py`). Any of them can locate the layout and 2 of the 4 must
+  read back their value, so one or two changed defaults do not break the tool.
 - **Your own:** the first `--anchor` replaces the defaults, and your landmarks are checked strictly: with 1-2
   landmarks all must read back their value, with 3-4 one may differ.
 - Only integer flags work. Bool / `u8` flags occupy 1 byte (a 4-byte read picks up neighbouring bytes, e.g.
