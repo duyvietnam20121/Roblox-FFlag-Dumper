@@ -78,7 +78,7 @@ struct Config {
     // a default does not break the tool. Landmarks given with --anchor are strict (RequiredMatches).
     bool defaultAnchors = true;
     bool collectSkipped = false;                         // keep details of skipped entries (--dump-skipped)
-    bool discover = true;                                // name-based fallback (--no-discover)
+    bool discover = false;                               // name-based fallback, slow (--discover)
     bool verify = true;                                  // --no-verify disables the checks
     double minCoverage = 0.5;                            // share of usable entries required
     double minUniqueRvas = 0.8;                          // share of distinct value addresses required
