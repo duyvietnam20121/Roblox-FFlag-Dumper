@@ -2,7 +2,7 @@
 // RobloxFFlagDumper - dumps FFlag offsets from a running Roblox client.
 //
 // Usage:  RobloxFFlagDumper [--out <dir>] [--process <exe>] [--anchor Name=Value]...
-//                           [--no-verify] [--no-discover] [--values]
+//                           [--no-verify] [--discover] [--values]
 //                           [--dump-skipped] [--inspect <FlagName>] [--wait <seconds>]
 //                           [--verbose] [--no-pause] [--help]
 //
@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 #include <cctype>
+#include <cstdio>
 #include <charconv>
 #include <chrono>
 #include <fstream>
@@ -60,7 +61,8 @@ void PrintUsage() {
                  "                         Inspect_<FlagName>.txt); the F/DF/FInt... prefix is optional\n"
                  "  --wait <seconds>       if the map is not found, keep retrying (every 3 s) for that long -\n"
                  "                         for when Roblox is still starting up and has not built its flag map yet\n"
-                 "  --no-discover          skip the name-based fallback (slow search of all process memory)\n"
+                 "  --discover             if the normal scan finds nothing, also search ALL process memory by flag\n"
+                 "                         name (slow: tens of seconds to minutes; normally not needed)\n"
                  "  --no-verify            skip the layout verification (coverage + landmark check)\n"
                  "  --verbose              print scanning details\n"
                  "  --no-pause             do not wait for Enter before exiting\n"
@@ -143,7 +145,9 @@ bool ParseArgs(int argc, char** argv, Options& options) {
                 std::cerr << "--wait expects a number of seconds\n";
                 return false;
             }
-        } else if (arg == "--no-discover") {
+        } else if (arg == "--discover") {
+            options.scan.discover = true;
+        } else if (arg == "--no-discover") {  // kept for old scripts: discovery is off by default now
             options.scan.discover = false;
         } else if (arg == "--no-verify") {
             options.scan.verify = false;
@@ -168,6 +172,13 @@ std::string VerificationSummary(const Scanner::VerifyInfo& v, bool enabled) {
     return text;
 }
 
+std::string Seconds(std::chrono::steady_clock::time_point since) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f s",
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count());
+    return text;
+}
+
 int Finish(int code, bool pause) {
     if (pause) {
         std::cout << "\nPress Enter to exit...";
@@ -179,6 +190,7 @@ int Finish(int code, bool pause) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    const auto programStart = std::chrono::steady_clock::now();
     Options options;
     if (!ParseArgs(argc, argv, options)) {
         PrintUsage();
@@ -218,6 +230,7 @@ int main(int argc, char** argv) {
     Scanner::Config attemptConfig;  // must outlive the finder that references it
     std::unique_ptr<Scanner::LayoutFinder> finder;
     std::optional<Scanner::Layout> layout;
+    const auto searchStart = std::chrono::steady_clock::now();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(options.waitSeconds);
     for (int attempt = 1;; ++attempt) {
         const bool last = std::chrono::steady_clock::now() >= deadline;
@@ -233,6 +246,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::seconds(3));
     }
     if (!layout) {
+        std::cerr << "Search took " << Seconds(searchStart) << ".\n";
         if (!finder->LastRejection().empty()) {
             std::cerr << "A map was found but its layout was rejected:\n";
             for (const auto& line : finder->LastRejection()) std::cerr << "  - " << line << '\n';
@@ -258,11 +272,14 @@ int main(int argc, char** argv) {
         }
         if (options.waitSeconds == 0)
             std::cerr << "Hint: if Roblox has only just started, its flag map may not be built yet - wait until a game "
-                         "or the menu is fully loaded, or run with --wait 120.\n";
+                         "or the menu is fully loaded, or run with --wait 30.\n";
+        if (!options.scan.discover)
+            std::cerr << "Hint: --discover adds a slower search by flag name (only useful if the structure changed).\n";
         std::cerr << "FFlag map not found. If Roblox changed a landmark's value, pass new ones with "
                      "--anchor Name=Value (repeatable, see --verbose).\n";
         return Finish(kMapNotFound, options.pause);
     }
+    std::cout << "Layout found in " << Seconds(searchStart) << ".\n";
     std::cout << (layout->mapEmbedded ? "Map object  : " : "Map slot    : ") << Memory::ToHex(layout->mapGlobalRva) << '\n'
               << "ValueGetSet : " << Memory::ToHex(layout->valueGetSet) << '\n'
               << "FlagToValue : " << Memory::ToHex(layout->flagToValue) << '\n';
@@ -330,5 +347,6 @@ int main(int argc, char** argv) {
               << VerificationSummary(finder->Verification(), options.scan.verify) << '\n';
     if (s.truncated) std::cout << "Warning: node limit reached - the list may be incomplete.\n";
 
+    std::cout << "Finished in " << Seconds(programStart) << ".\n";
     return Finish(kOk, options.pause);
 }
