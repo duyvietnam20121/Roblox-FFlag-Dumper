@@ -11,8 +11,24 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scanner tests (fake memory, sanitizers)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined \
+              -I RobloxFFlagDumper tests/test_scanner.cpp -o test_scanner
+          ./test_scanner
+
+      - name: Tool tests
+        run: python3 -m unittest discover tests
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: test
     # Pinned: windows-2022 ships VS 2022 (toolset v143) incl. the ARM64 build tools.
     runs-on: windows-2022
     strategy:
