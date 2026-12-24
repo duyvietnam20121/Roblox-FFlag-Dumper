@@ -1,32 +1,21 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// Memory.hpp - read-only access to another process (RAII, no raw globals).
+// Memory.hpp - portable, read-only view of a target's memory.
 //
-// Design notes:
-//  * Only PROCESS_VM_READ | PROCESS_QUERY_INFORMATION is requested
-//    (least privilege - the dumper never writes to the target).
-//  * Every read returns std::optional / bool, so a failed read can never be
-//    mistaken for a valid value (the old read<T>() had UB on failure).
-//  * Everything is inline, so the header is safe to include from many TUs.
+// No Windows headers here: the scanner only needs `Reader`, so it can be unit
+// tested on any OS with fake memory (tests/test_scanner.cpp). The real process
+// implementation lives in Process.hpp.
+//  * Every read returns std::optional / bool - a failed read is never a value.
 // ---------------------------------------------------------------------------
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-
-#include <Windows.h>
-#include <TlHelp32.h>
-
+#include <algorithm>
 #include <cstdint>
-#include <iomanip>
+#include <cstring>
 #include <optional>
 #include <sstream>
 #include <string>
-#include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace Memory {
@@ -57,122 +46,21 @@ struct Region {
     std::size_t size = 0;
 };
 
-// Case-insensitive lookup of a process id by executable name. 0 = not found.
-[[nodiscard]] inline DWORD FindProcessId(std::wstring_view exeName) {
-    const std::wstring wanted(exeName);
-    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
-
-    DWORD pid = 0;
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (Process32FirstW(snap, &entry)) {
-        do {
-            if (_wcsicmp(wanted.c_str(), entry.szExeFile) == 0) {
-                pid = entry.th32ProcessID;
-                break;
-            }
-        } while (Process32NextW(snap, &entry));
-    }
-    CloseHandle(snap);
-    return pid;
-}
-
-class Process {
+class Reader {
 public:
-    Process() = default;
-    ~Process() { Detach(); }
-    Process(const Process&) = delete;
-    Process& operator=(const Process&) = delete;
-
-    bool Attach(DWORD pid) {
-        Detach();
-        handle_ = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
-        if (!handle_) return false;
-        pid_ = pid;
-        return true;
-    }
-
-    void Detach() noexcept {
-        if (handle_) CloseHandle(handle_);
-        handle_ = nullptr;
-        pid_ = 0;
-    }
-
-    [[nodiscard]] DWORD Pid() const noexcept { return pid_; }
+    virtual ~Reader() = default;
 
     // Reads exactly `size` bytes or fails.
-    [[nodiscard]] bool ReadBytes(std::uintptr_t address, void* buffer, std::size_t size) const noexcept {
-        if (!handle_) return false;
-        SIZE_T read = 0;
-        return ReadProcessMemory(handle_, reinterpret_cast<LPCVOID>(address), buffer, size, &read) &&
-               read == size;
-    }
+    [[nodiscard]] virtual bool ReadBytes(std::uintptr_t address, void* buffer, std::size_t size) const = 0;
+    // Every committed, readable region (heap, stacks, images, ...).
+    [[nodiscard]] virtual std::vector<Region> ReadableRegions() const = 0;
 
     template <typename T>
-    [[nodiscard]] std::optional<T> Read(std::uintptr_t address) const noexcept {
+    [[nodiscard]] std::optional<T> Read(std::uintptr_t address) const {
         static_assert(std::is_trivially_copyable_v<T>, "Read<T> needs a trivially copyable type");
         T value{};
         if (ReadBytes(address, &value, sizeof(T))) return value;
         return std::nullopt;
-    }
-
-    // Every committed, readable region of the target (heap, stacks, images, ...).
-    [[nodiscard]] std::vector<Region> ReadableRegions() const {
-        constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
-                                    PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        std::vector<Region> regions;
-        if (!handle_) return regions;
-
-        std::uintptr_t address = 0;
-        MEMORY_BASIC_INFORMATION info{};
-        while (address <= kMaxUserPointer &&
-               VirtualQueryEx(handle_, reinterpret_cast<LPCVOID>(address), &info, sizeof(info)) == sizeof(info)) {
-            const auto base = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
-            if (info.State == MEM_COMMIT && (info.Protect & kReadable) && !(info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
-                regions.push_back({base, static_cast<std::size_t>(info.RegionSize)});
-            const std::uintptr_t next = base + info.RegionSize;
-            if (next <= address) break;
-            address = next;
-        }
-        return regions;
-    }
-
-    // Module (e.g. the main exe) base address and image size.
-    [[nodiscard]] std::optional<ModuleInfo> FindModule(std::wstring_view moduleName) const {
-        HANDLE snap = INVALID_HANDLE_VALUE;
-        // ERROR_BAD_LENGTH happens while the target is still loading modules.
-        for (int attempt = 0; attempt < 5; ++attempt) {
-            snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid_);
-            if (snap != INVALID_HANDLE_VALUE || GetLastError() != ERROR_BAD_LENGTH) break;
-        }
-        if (snap == INVALID_HANDLE_VALUE) return std::nullopt;
-
-        const std::wstring wanted(moduleName);
-        std::optional<ModuleInfo> result;
-        MODULEENTRY32W entry{};
-        entry.dwSize = sizeof(entry);
-        if (Module32FirstW(snap, &entry)) {
-            do {
-                if (_wcsicmp(wanted.c_str(), entry.szModule) == 0) {
-                    result = ModuleInfo{reinterpret_cast<std::uintptr_t>(entry.modBaseAddr),
-                                        static_cast<std::size_t>(entry.modBaseSize)};
-                    break;
-                }
-            } while (Module32NextW(snap, &entry));
-        }
-        CloseHandle(snap);
-        return result;
-    }
-
-    // Full path of the target's executable (used to read its file version).
-    [[nodiscard]] std::optional<std::wstring> ImagePath() const {
-        if (!handle_) return std::nullopt;
-        std::wstring buffer(MAX_PATH * 4, L'\0');
-        DWORD length = static_cast<DWORD>(buffer.size());
-        if (!QueryFullProcessImageNameW(handle_, 0, buffer.data(), &length)) return std::nullopt;
-        buffer.resize(length);
-        return buffer;
     }
 
     // True when the 32 bytes at `address` have the shape of an MSVC x64 std::string: size <= capacity and a
@@ -224,10 +112,51 @@ public:
         if (text.find('\0') != std::string::npos) return std::nullopt;
         return text;
     }
+};
+
+// Page cache in front of another reader. The scanner makes hundreds of thousands of tiny reads that are
+// clustered on the heap; serving them from 4 KB pages saves most of the system calls. The snapshot may
+// go stale, so call Clear() before looking again (e.g. between --wait attempts).
+class CachedReader final : public Reader {
+public:
+    static constexpr std::size_t kPage = 0x1000;
+
+    explicit CachedReader(const Reader& inner, std::size_t maxPages = 32768) : inner_(inner), maxPages_(maxPages) {}
+
+    [[nodiscard]] bool ReadBytes(std::uintptr_t address, void* buffer, std::size_t size) const override {
+        if (size > kPage) return inner_.ReadBytes(address, buffer, size);  // bulk reads are already efficient
+
+        auto* out = static_cast<std::uint8_t*>(buffer);
+        while (size > 0) {
+            const std::uintptr_t base = address & ~static_cast<std::uintptr_t>(kPage - 1);
+            const std::size_t offset = static_cast<std::size_t>(address - base);
+            const std::size_t n = std::min(size, kPage - offset);
+            const std::vector<std::uint8_t>& page = Page(base);
+            if (page.empty()) return false;  // protection is per page: nothing in it is readable
+            std::memcpy(out, page.data() + offset, n);
+            out += n;
+            address += n;
+            size -= n;
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::vector<Region> ReadableRegions() const override { return inner_.ReadableRegions(); }
+
+    void Clear() noexcept { pages_.clear(); }
 
 private:
-    HANDLE handle_ = nullptr;
-    DWORD pid_ = 0;
+    const std::vector<std::uint8_t>& Page(std::uintptr_t base) const {
+        if (const auto it = pages_.find(base); it != pages_.end()) return it->second;
+        if (pages_.size() >= maxPages_) pages_.clear();
+        std::vector<std::uint8_t> bytes(kPage);
+        if (!inner_.ReadBytes(base, bytes.data(), kPage)) bytes.clear();
+        return pages_.emplace(base, std::move(bytes)).first->second;
+    }
+
+    const Reader& inner_;
+    std::size_t maxPages_;
+    mutable std::unordered_map<std::uintptr_t, std::vector<std::uint8_t>> pages_;
 };
 
 }  // namespace Memory

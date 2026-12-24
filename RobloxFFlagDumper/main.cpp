@@ -24,6 +24,7 @@
 
 #include "Memory.hpp"
 #include "Output.hpp"
+#include "Process.hpp"
 #include "Scanner.hpp"
 
 namespace {
@@ -228,6 +229,7 @@ int main(int argc, char** argv) {
     // uses a fresh finder (its candidate cache must not remember "no map yet"); only the last one runs the
     // slow name-based fallback.
     Scanner::Config attemptConfig;  // must outlive the finder that references it
+    Memory::CachedReader memory(process);  // page cache: far fewer ReadProcessMemory calls
     std::unique_ptr<Scanner::LayoutFinder> finder;
     std::optional<Scanner::Layout> layout;
     const auto searchStart = std::chrono::steady_clock::now();
@@ -236,7 +238,8 @@ int main(int argc, char** argv) {
         const bool last = std::chrono::steady_clock::now() >= deadline;
         attemptConfig = options.scan;
         attemptConfig.discover = options.scan.discover && last;
-        finder = std::make_unique<Scanner::LayoutFinder>(process, *module, attemptConfig);
+        memory.Clear();  // never reuse a snapshot from an earlier attempt
+        finder = std::make_unique<Scanner::LayoutFinder>(memory, *module, attemptConfig);
         layout = finder->Find();
         if (layout || last) break;
 
@@ -286,7 +289,7 @@ int main(int argc, char** argv) {
 
     // --- inspect (optional) ------------------------------------------------
     if (!options.inspect.empty()) {
-        const auto report = Scanner::InspectFlag(process, *module, *layout, options.scan, options.inspect);
+        const auto report = Scanner::InspectFlag(memory, *module, *layout, options.scan, options.inspect);
         if (!report) {
             std::cerr << "\n--inspect: flag '" << options.inspect << "' not found in the flag list.\n";
         } else {
@@ -303,7 +306,7 @@ int main(int argc, char** argv) {
     // --- dump --------------------------------------------------------------
     Scanner::Config dumpConfig = options.scan;
     dumpConfig.collectSkipped = options.dumpSkipped;  // (verification dumps stay light)
-    const auto dump = Scanner::DumpFlags(process, *module, *layout, dumpConfig);
+    const auto dump = Scanner::DumpFlags(memory, *module, *layout, dumpConfig);
     if (!dump || dump->flags.empty()) {
         std::cerr << "Failed to walk the FFlag list.\n";
         return Finish(kDumpFailed, options.pause);
@@ -322,7 +325,7 @@ int main(int argc, char** argv) {
     std::map<std::string, int> values;
     if (options.values) {
         for (const auto& [name, rva] : dump->flags) {
-            if (const auto value = process.Read<int>(module->base + rva)) values.emplace(name, *value);
+            if (const auto value = memory.Read<int>(module->base + rva)) values.emplace(name, *value);
         }
     }
     if (!Output::WriteJson(jsonPath, meta, *layout, *dump, options.values ? &values : nullptr) ||

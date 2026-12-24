@@ -16,6 +16,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -23,6 +25,41 @@
 #include "Scanner.hpp"
 
 namespace Output {
+
+// Writes through "<path>.tmp" and renames it over `path`, so a crash never leaves a half-written file.
+class AtomicFile {
+public:
+    explicit AtomicFile(std::filesystem::path path) : path_(std::move(path)), temp_(path_) {
+        temp_ += ".tmp";
+        stream_.open(temp_, std::ios::binary | std::ios::trunc);
+    }
+    ~AtomicFile() {
+        if (!committed_) {
+            stream_.close();
+            std::error_code ignored;
+            std::filesystem::remove(temp_, ignored);
+        }
+    }
+    AtomicFile(const AtomicFile&) = delete;
+    AtomicFile& operator=(const AtomicFile&) = delete;
+
+    [[nodiscard]] std::ofstream& Stream() { return stream_; }
+
+    [[nodiscard]] bool Commit() {
+        stream_.close();
+        if (stream_.fail()) return false;
+        std::error_code error;
+        std::filesystem::rename(temp_, path_, error);
+        committed_ = !error;
+        return committed_;
+    }
+
+private:
+    std::filesystem::path path_;
+    std::filesystem::path temp_;
+    std::ofstream stream_;
+    bool committed_ = false;
+};
 
 struct Meta {
     std::string process;
@@ -35,7 +72,11 @@ struct Meta {
 [[nodiscard]] inline std::string Timestamp() {
     const std::time_t now = std::time(nullptr);
     std::tm utc{};
+#ifdef _WIN32
     gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
     char text[32]{};
     std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S UTC", &utc);
     return text;
@@ -89,7 +130,8 @@ struct Meta {
 [[nodiscard]] inline bool WriteJson(const std::filesystem::path& path, const Meta& meta,
                                     const Scanner::Layout& layout, const Scanner::DumpResult& dump,
                                     const std::map<std::string, int>* values = nullptr) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    AtomicFile file(path);
+    std::ofstream& out = file.Stream();
     if (!out) return false;
 
     out << "{\n"
@@ -126,12 +168,13 @@ struct Meta {
         out << "\n    }";
     }
     out << "\n}\n";
-    return out.good();
+    return file.Commit();
 }
 
 [[nodiscard]] inline bool WriteHeader(const std::filesystem::path& path, const Meta& meta,
                                       const Scanner::Layout& layout, const Scanner::DumpResult& dump) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    AtomicFile file(path);
+    std::ofstream& out = file.Stream();
     if (!out) return false;
 
     const auto hex = [](std::uintptr_t value) { return Memory::ToHex(value, /*upper=*/false); };
@@ -158,14 +201,15 @@ struct Meta {
     }
     out << "    }\n"
         << "}\n";
-    return out.good();
+    return file.Commit();
 }
 
 // FFlagsSkipped.json: every node the dumper did not turn into an offset, one entry per line, with the raw
 // data needed to understand why (see --dump-skipped).
 [[nodiscard]] inline bool WriteSkipped(const std::filesystem::path& path, const Meta& meta,
                                        const std::vector<Scanner::SkippedFlag>& skipped) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    AtomicFile file(path);
+    std::ofstream& out = file.Stream();
     if (!out) return false;
 
     std::map<std::string, std::size_t> counts;
@@ -187,10 +231,11 @@ struct Meta {
         out << "        {\"Reason\": \"" << Scanner::ToString(e.status) << "\", \"Name\": \"" << JsonEscape(e.name)
             << "\", \"Node\": \"" << Memory::ToHex(e.node) << "\", \"Object\": \"" << Memory::ToHex(e.object)
             << "\", \"Pointer\": \"" << Memory::ToHex(e.valuePointer) << "\", \"Text\": \"" << JsonEscape(e.text)
+            << "\", \"Vtable\": \"" << Memory::ToHex(e.vtableRva) << "\", \"Kind\": \"" << Memory::ToHex(e.kind)
             << "\", \"Raw\": \"" << e.raw << "\"}";
     }
     out << "\n    ]\n}\n";
-    return out.good();
+    return file.Commit();
 }
 
 }  // namespace Output

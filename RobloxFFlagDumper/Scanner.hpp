@@ -27,6 +27,7 @@
 // ---------------------------------------------------------------------------
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <iostream>
 #include <map>
@@ -103,7 +104,7 @@ struct Range {
 };
 
 // Address of the map object for a layout (direct, or through the global slot).
-[[nodiscard]] inline std::optional<std::uintptr_t> ResolveMapObject(const Memory::Process& process,
+[[nodiscard]] inline std::optional<std::uintptr_t> ResolveMapObject(const Memory::Reader& process,
                                                                     const Memory::ModuleInfo& module,
                                                                     const Layout& layout) {
     if (layout.mapEmbedded) return module.base + layout.mapGlobalRva;
@@ -116,7 +117,7 @@ struct Offsets {
 };
 
 // Brute-forces the two offsets so that the node's value pointer leads to `expected`.
-[[nodiscard]] inline std::optional<Offsets> ProbeOffsets(const Memory::Process& process, std::uintptr_t node,
+[[nodiscard]] inline std::optional<Offsets> ProbeOffsets(const Memory::Reader& process, std::uintptr_t node,
                                                          int expected) {
     for (std::uintptr_t getSet = 0x20; getSet <= 0x100; getSet += 8) {
         const auto object = process.Read<std::uintptr_t>(node + getSet);
@@ -134,7 +135,7 @@ struct Offsets {
 }
 
 // Hex dump of `size` bytes at `address` (16 per line), for diagnostics.
-[[nodiscard]] inline std::string HexDump(const Memory::Process& process, std::uintptr_t address, std::size_t size) {
+[[nodiscard]] inline std::string HexDump(const Memory::Reader& process, std::uintptr_t address, std::size_t size) {
     std::vector<std::uint8_t> bytes(size);
     if (!process.ReadBytes(address, bytes.data(), size)) return "  (unreadable)\n";
     std::string out;
@@ -232,31 +233,37 @@ struct VerifyInfo {
 }
 
 // Writable, non-executable PE sections (.data & friends) as RVA ranges.
-[[nodiscard]] inline std::vector<Range> ReadDataSections(const Memory::Process& process,
+// Parsed by offset so this header needs no Windows types.
+[[nodiscard]] inline std::vector<Range> ReadDataSections(const Memory::Reader& process,
                                                          const Memory::ModuleInfo& module) {
+    constexpr std::uint16_t kDosMagic = 0x5A4D;     // "MZ"
+    constexpr std::uint32_t kPeSignature = 0x4550;  // "PE"
+    constexpr std::uint32_t kExecute = 0x20000000, kWrite = 0x80000000;
+    constexpr std::size_t kSectionHeaderSize = 40;
+
     std::vector<Range> ranges;
+    const auto magic = process.Read<std::uint16_t>(module.base);
+    const auto lfanew = process.Read<std::int32_t>(module.base + 0x3C);
+    if (!magic || *magic != kDosMagic || !lfanew || *lfanew <= 0 || *lfanew > 0x1000) return ranges;
 
-    const auto dos = process.Read<IMAGE_DOS_HEADER>(module.base);
-    if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000)
-        return ranges;
+    const std::uintptr_t nt = module.base + static_cast<std::uintptr_t>(*lfanew);
+    const auto signature = process.Read<std::uint32_t>(nt);
+    const auto count = process.Read<std::uint16_t>(nt + 6);
+    const auto optionalSize = process.Read<std::uint16_t>(nt + 20);
+    if (!signature || *signature != kPeSignature || !count || !optionalSize) return ranges;
 
-    const std::uintptr_t nt = module.base + static_cast<std::uintptr_t>(dos->e_lfanew);
-    const auto signature = process.Read<DWORD>(nt);
-    const auto file = process.Read<IMAGE_FILE_HEADER>(nt + sizeof(DWORD));
-    if (!signature || *signature != IMAGE_NT_SIGNATURE || !file) return ranges;
+    const std::uintptr_t table = nt + 24 + *optionalSize;
+    for (std::uint16_t i = 0; i < *count && i < 96; ++i) {
+        const std::uintptr_t section = table + i * kSectionHeaderSize;
+        const auto virtualSize = process.Read<std::uint32_t>(section + 8);
+        const auto address = process.Read<std::uint32_t>(section + 12);
+        const auto rawSize = process.Read<std::uint32_t>(section + 16);
+        const auto flags = process.Read<std::uint32_t>(section + 36);
+        if (!virtualSize || !address || !rawSize || !flags) break;
 
-    const std::uintptr_t table =
-        nt + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + file->SizeOfOptionalHeader;
-
-    for (WORD i = 0; i < file->NumberOfSections && i < 96; ++i) {
-        const auto section = process.Read<IMAGE_SECTION_HEADER>(table + i * sizeof(IMAGE_SECTION_HEADER));
-        if (!section) break;
-
-        const DWORD flags = section->Characteristics;
-        if ((flags & IMAGE_SCN_MEM_WRITE) && !(flags & IMAGE_SCN_MEM_EXECUTE)) {
-            const std::uintptr_t size =
-                section->Misc.VirtualSize ? section->Misc.VirtualSize : section->SizeOfRawData;
-            ranges.push_back({section->VirtualAddress, section->VirtualAddress + size});
+        if ((*flags & kWrite) && !(*flags & kExecute)) {
+            const std::uintptr_t size = *virtualSize ? *virtualSize : *rawSize;
+            ranges.push_back({*address, *address + size});
         }
     }
     return ranges;
@@ -272,7 +279,7 @@ struct NodeInfo {
 };
 
 // The single place that decides what a list node is (shared by the dump and --inspect).
-[[nodiscard]] inline NodeInfo ClassifyNode(const Memory::Process& process, const Memory::ModuleInfo& module,
+[[nodiscard]] inline NodeInfo ClassifyNode(const Memory::Reader& process, const Memory::ModuleInfo& module,
                                            const Layout& layout, std::uintptr_t node) {
     NodeInfo info;
 
@@ -310,7 +317,7 @@ struct NodeInfo {
 }
 
 // "00 1f ..." for `size` bytes at `address`, or "(unreadable)".
-[[nodiscard]] inline std::string HexBytes(const Memory::Process& process, std::uintptr_t address, std::size_t size) {
+[[nodiscard]] inline std::string HexBytes(const Memory::Reader& process, std::uintptr_t address, std::size_t size) {
     std::vector<std::uint8_t> bytes(size);
     if (!process.ReadBytes(address, bytes.data(), size)) return "(unreadable)";
     std::string out;
@@ -323,7 +330,7 @@ struct NodeInfo {
 }
 
 // Walks the flag list and collects name -> RVA for every usable entry.
-[[nodiscard]] inline std::optional<DumpResult> DumpFlags(const Memory::Process& process,
+[[nodiscard]] inline std::optional<DumpResult> DumpFlags(const Memory::Reader& process,
                                                          const Memory::ModuleInfo& module,
                                                          const Layout& layout, const Config& config) {
     const auto mapObject = ResolveMapObject(process, module, layout);
@@ -389,7 +396,7 @@ struct NodeInfo {
 
 // --inspect: a human-readable report about one flag's node and value object.
 // Accepts the name with or without its type prefix (FFlag, DFInt, ...).
-[[nodiscard]] inline std::optional<std::string> InspectFlag(const Memory::Process& process,
+[[nodiscard]] inline std::optional<std::string> InspectFlag(const Memory::Reader& process,
                                                             const Memory::ModuleInfo& module,
                                                             const Layout& layout, const Config& config,
                                                             const std::string& wanted) {
@@ -462,7 +469,7 @@ struct NodeInfo {
 
 class LayoutFinder {
 public:
-    LayoutFinder(const Memory::Process& process, const Memory::ModuleInfo& module, const Config& config)
+    LayoutFinder(const Memory::Reader& process, const Memory::ModuleInfo& module, const Config& config)
         : process_(process), module_(module), config_(config) {}
 
     // What the name-based fallback saw (attempted == false if it never ran).
@@ -759,7 +766,7 @@ private:
         if (config_.verbose) std::cout << "[verify] " << line << '\n';
     }
 
-    const Memory::Process& process_;
+    const Memory::Reader& process_;
     const Memory::ModuleInfo& module_;
     const Config& config_;
     std::unordered_set<std::uintptr_t> checked_;

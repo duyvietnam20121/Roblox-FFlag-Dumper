@@ -24,7 +24,7 @@ inline constexpr std::size_t kPage = 0x1000;
 // `owned` bytes belong to this chunk (the rest is overlap with the next one). Return false to stop.
 using Visitor = std::function<bool(std::uintptr_t, const std::uint8_t*, std::size_t, std::size_t)>;
 
-inline void ForEachChunk(const Memory::Process& process, const std::vector<Memory::Region>& regions,
+inline void ForEachChunk(const Memory::Reader& process, const std::vector<Memory::Region>& regions,
                          std::size_t overlap, const Visitor& visit) {
     std::vector<std::uint8_t> buffer(kChunk + overlap);
     for (const Memory::Region& region : regions) {
@@ -61,7 +61,7 @@ inline void ForEachChunk(const Memory::Process& process, const std::vector<Memor
 }
 
 // Addresses where `pattern` occurs (at most `limit`).
-[[nodiscard]] inline std::vector<std::uintptr_t> FindBytes(const Memory::Process& process,
+[[nodiscard]] inline std::vector<std::uintptr_t> FindBytes(const Memory::Reader& process,
                                                            const std::vector<Memory::Region>& regions,
                                                            std::string_view pattern, std::size_t limit) {
     std::vector<std::uintptr_t> hits;
@@ -81,7 +81,7 @@ inline void ForEachChunk(const Memory::Process& process, const std::vector<Memor
 
 // 8-byte aligned slots whose value is one of `values`: (slot address, value). At most `limit`.
 [[nodiscard]] inline std::vector<std::pair<std::uintptr_t, std::uintptr_t>> FindPointers(
-    const Memory::Process& process, const std::vector<Memory::Region>& regions,
+    const Memory::Reader& process, const std::vector<Memory::Region>& regions,
     const std::vector<std::uintptr_t>& values, std::size_t limit) {
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> hits;
     if (values.empty()) return hits;

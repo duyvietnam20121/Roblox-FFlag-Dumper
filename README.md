@@ -25,7 +25,7 @@ Start Roblox first, then:
 
 ```
 RobloxFFlagDumper [--out <dir>] [--process <exe>] [--anchor Name=Value]...
-                  [--values] [--dump-skipped] [--inspect <FlagName>] [--no-verify] [--no-discover]
+                  [--values] [--dump-skipped] [--inspect <FlagName>] [--no-verify] [--discover]
                   [--wait <seconds>] [--verbose] [--no-pause] [--help]
 ```
 
@@ -38,7 +38,7 @@ RobloxFFlagDumper [--out <dir>] [--process <exe>] [--anchor Name=Value]...
 | `--dump-skipped` | Also write `FFlagsSkipped.json`: every node that was **not** turned into an offset (reason, node/object addresses, raw bytes), see [Skipped flags](#skipped-flags) |
 | `--inspect <FlagName>` | Print (and save to `Inspect_<FlagName>.txt`) a hex report of one flag's node and value object. The `F` / `DF` / `FInt`... prefix is optional |
 | `--wait <seconds>` | If the map is not found, retry every 3 s for that long. Use it when running right after launching Roblox (the flag map is built while the client starts) |
-| `--no-discover` | Skip the name-based fallback (see [How it works](#how-it-works)) |
+| `--discover` | If the normal scan finds nothing, also search **all** process memory by flag name (slow, see [How it works](#how-it-works)). Off by default |
 | `--no-verify` | Skip layout verification |
 | `--verbose` | Print scanning and verification details |
 | `--no-pause` | Do not wait for Enter at the end (scripts / CI) |
@@ -67,12 +67,12 @@ learns the two structure offsets from where its value lives.
    pointer to an `unordered_map` object (first qword `0x3F800000` = load factor `1.0f`).
 2. Walk its node list; at a node named like a landmark, brute-force the two offsets that lead from the node to
    the landmark's value.
-3. **Fallback - name-based discovery** (only if steps 1-2 find nothing, e.g. after Roblox changed the map's
+3. **Optional - name-based discovery** (`--discover`; only if steps 1-2 find nothing, e.g. after Roblox changed the map's
    internal layout): search the process memory for the landmark's name, follow the pointer to its list node,
    walk the circular list to the sentinel, find the map object (sentinel at `+0x08`, element count at `+0x10`
    must equal the list length) and the global slot in the module that points at it. If the map object lies
    directly in the module, `Embedded = true` is written to the output. This pass reads all readable memory of
-   the process, so it takes a few seconds to a minute. Disable with `--no-discover`.
+   the process, so it takes tens of seconds to minutes. It is off by default so a failed run ends in seconds.
 4. **Verify** the layout (below). A rejected layout makes the scan continue with other candidates.
 5. Walk the whole circular list again and keep every entry whose value pointer lies inside the module image.
 
@@ -112,7 +112,7 @@ The thresholds (50% / 80%) are empirical; if a correct layout is rejected, run w
 
 The flag map is built while the client starts. If you run the dumper too early it finds no map, even though the same
 build worked a minute later (the scan summary shows `0 targets start with 1.0f` and `0 valid node(s)`). Wait until the
-menu or a game is fully loaded, or use `--wait 120` to let the dumper retry until the map exists.
+menu or a game is fully loaded, or use `--wait 30` to let the dumper retry (every 3 s) until the map exists. `--wait N` is only an upper limit: the dumper stops as soon as the map is found.
 
 ## Skipped flags
 
@@ -187,17 +187,38 @@ namespace FFlagOffsets {
 Flag names that are not valid C++ identifiers are sanitised (non-alphanumerics become `_`, a leading digit gets
 a `_` prefix); the JSON keeps the real names.
 
+## Comparing two dumps
+
+```
+python tools/diff_dumps.py dumps/<old>/FFlags.json dumps/<new>/FFlags.json
+```
+
+Lists changed structure offsets, added and removed flags and (with `--values` dumps) changed values.
+
+## Tests
+
+The scanner only depends on `Memory::Reader`, so it is tested on any OS against a synthetic target in fake memory:
+
+```
+g++ -std=c++17 -I RobloxFFlagDumper tests/test_scanner.cpp -o test_scanner && ./test_scanner
+python -m unittest discover tests
+```
+
+These tests check the scanning logic. They cannot tell whether Roblox changed its layout - only a real run can.
+
 ## Project layout
 
 ```
 RobloxFFlagDumper.sln
 RobloxFFlagDumper/
     main.cpp        CLI, orchestration, exit codes
-    Memory.hpp      read-only process access (RAII), MSVC std::string reader
-    MemoryScan.hpp  byte / pointer searches over process memory (name-based fallback)
-    Scanner.hpp     layout finder, verification, flag dump
-    Output.hpp      FFlags.json / FFlags.hpp writers, version and timestamp
-tools/pick_anchors.py
+    Memory.hpp      portable Reader interface, page cache, MSVC std::string reader
+    Process.hpp     Reader for a live Windows process (read-only)
+    MemoryScan.hpp  byte / pointer searches over process memory (--discover)
+    Scanner.hpp     layout finder, verification, flag dump, inspect
+    Output.hpp      FFlags.json / FFlags.hpp writers (atomic), version and timestamp
+tests/              test_scanner.cpp, test_tools.py
+tools/              pick_anchors.py, diff_dumps.py
 .github/workflows/build.yml
 ```
 
