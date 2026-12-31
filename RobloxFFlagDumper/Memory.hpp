@@ -115,8 +115,8 @@ public:
 };
 
 // Page cache in front of another reader. The scanner makes hundreds of thousands of tiny reads that are
-// clustered on the heap; serving them from 4 KB pages saves most of the system calls. The snapshot may
-// go stale, so call Clear() before looking again (e.g. between --wait attempts).
+// clustered on the heap; serving them from 4 KB pages saves most of the system calls. A page is a snapshot:
+// use one instance per run.
 class CachedReader final : public Reader {
 public:
     static constexpr std::size_t kPage = 0x1000;
@@ -142,8 +142,6 @@ public:
     }
 
     [[nodiscard]] std::vector<Region> ReadableRegions() const override { return inner_.ReadableRegions(); }
-
-    void Clear() noexcept { pages_.clear(); }
 
 private:
     const std::vector<std::uint8_t>& Page(std::uintptr_t base) const {
