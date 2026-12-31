@@ -26,7 +26,7 @@ Start Roblox first, then:
 ```
 RobloxFFlagDumper [--out <dir>] [--process <exe>] [--anchor Name=Value]...
                   [--values] [--dump-skipped] [--inspect <FlagName>] [--no-verify] [--discover]
-                  [--wait <seconds>] [--verbose] [--no-pause] [--help]
+                  [--verbose] [--no-pause] [--help]
 ```
 
 | Option | Meaning |
@@ -37,7 +37,6 @@ RobloxFFlagDumper [--out <dir>] [--process <exe>] [--anchor Name=Value]...
 | `--values` | Also store each flag's current int value in `FFlags.json` (`Values` block) - input for `pick_anchors.py` |
 | `--dump-skipped` | Also write `FFlagsSkipped.json`: every node that was **not** turned into an offset (reason, node/object addresses, raw bytes), see [Skipped flags](#skipped-flags) |
 | `--inspect <FlagName>` | Print (and save to `Inspect_<FlagName>.txt`) a hex report of one flag's node and value object. The `F` / `DF` / `FInt`... prefix is optional |
-| `--wait <seconds>` | If the map is not found, retry every 3 s for that long. Use it when running right after launching Roblox (the flag map is built while the client starts) |
 | `--discover` | If the normal scan finds nothing, also search **all** process memory by flag name (slow, see [How it works](#how-it-works)). Off by default |
 | `--no-verify` | Skip layout verification |
 | `--verbose` | Print scanning and verification details |
@@ -112,7 +111,7 @@ The thresholds (50% / 80%) are empirical; if a correct layout is rejected, run w
 
 The flag map is built while the client starts. If you run the dumper too early it finds no map, even though the same
 build worked a minute later (the scan summary shows `0 targets start with 1.0f` and `0 valid node(s)`). Wait until the
-menu or a game is fully loaded, or use `--wait 30` to let the dumper retry (every 3 s) until the map exists. `--wait N` is only an upper limit: the dumper stops as soon as the map is found.
+menu or a game is fully loaded, then run it again.
 
 ## Skipped flags
 
