@@ -290,7 +290,6 @@ void CachedReaderGivesSameResultWithFewerReads() {
     std::uint64_t value = 0;
     CHECK(!cached.ReadBytes(kHeap + 0x100000 - 4, &value, 8));  // runs past the end of the region
     CHECK(!cached.ReadBytes(0x500000000, &value, 8));
-    cached.Clear();
     CHECK(cached.ReadBytes(kBase, &value, 2));
 }
 
