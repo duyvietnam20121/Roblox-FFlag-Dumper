@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -334,9 +335,49 @@ void WritesOutputFiles() {
     CHECK(!std::filesystem::exists(dir / "FFlags.json.tmp"));
 }
 
+void UserAnchorsReplaceDefaultsAndRejectDuplicates() {
+    Scanner::Config config;
+    CHECK(!Scanner::AddUserAnchor(config, {"A", 1}));
+    CHECK(!config.defaultAnchors && config.anchors.size() == 1);
+    CHECK(Scanner::AddUserAnchor(config, {"A", 1}).has_value());
+    for (const char* name : {"B", "C", "D"}) CHECK(!Scanner::AddUserAnchor(config, {name, 1}));
+    CHECK(Scanner::AddUserAnchor(config, {"E", 1}).has_value());
+    CHECK(config.anchors.size() == Scanner::kMaxAnchors);
+}
+
+void InspectStopsAtNodeLimit() {
+    Target t;
+    Scanner::Config config;
+    const auto layout = Find(t.memory, t.module, config);
+    CHECK(layout.has_value());
+    if (!layout) return;
+    config.maxListNodes = 2;
+    CHECK(!Scanner::InspectFlag(t.memory, t.module, *layout, config, "SomeOtherInt"));
+}
+
+void JsonEscapeAlwaysProducesUtf8() {
+    CHECK(Output::JsonEscape("a\"b\\c\n\x01") == "a\\\"b\\\\c\\n\\u0001");
+    CHECK(Output::JsonEscape("Ti\xE1\xBA\xBFng \xF0\x9F\x98\x80") == "Ti\xE1\xBA\xBFng \xF0\x9F\x98\x80");
+    CHECK(Output::JsonEscape("\xFF") == "\\u00FF");
+    CHECK(Output::JsonEscape("\xE1\xBA") == "\\u00E1\\u00BA");                 // truncated
+    CHECK(Output::JsonEscape("\xC0\xAF") == "\\u00C0\\u00AF");                 // overlong
+    CHECK(Output::JsonEscape("\xED\xA0\x80") == "\\u00ED\\u00A0\\u0080");  // surrogate
+}
+
+void HeaderKeepsCollidingNames() {
+    std::set<std::string> used;
+    CHECK(Output::UniqueIdentifier("A-B", used) == "A_B");
+    CHECK(Output::UniqueIdentifier("A.B", used) == "A_B_2");
+    CHECK(Output::UniqueIdentifier("A_B_2", used) == "A_B_2_2");
+}
+
 }  // namespace
 
 int main() {
+    UserAnchorsReplaceDefaultsAndRejectDuplicates();
+    InspectStopsAtNodeLimit();
+    JsonEscapeAlwaysProducesUtf8();
+    HeaderKeepsCollidingNames();
     FindsLayoutAndDumps();
     DefaultsTolerateTwoChangedValuesButNotThree();
     UserAnchorsAreStrict();

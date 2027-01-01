@@ -85,7 +85,6 @@ bool ParseNameValue(std::string_view text, std::string& name, int& value) {
 }
 
 bool ParseArgs(int argc, char** argv, Options& options) {
-    bool anchorsFromUser = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const auto needValue = [&](std::string_view flag) -> const char* {
@@ -114,16 +113,10 @@ bool ParseArgs(int argc, char** argv, Options& options) {
             const char* value = needValue(arg);
             Scanner::Anchor anchor;
             if (!value || !ParseNameValue(value, anchor.name, anchor.value)) return false;
-            if (!anchorsFromUser) {  // user landmarks replace the built-in defaults
-                options.scan.anchors.clear();
-                options.scan.defaultAnchors = false;
-            }
-            if (options.scan.anchors.size() >= Scanner::kMaxAnchors) {
-                std::cerr << "At most " << Scanner::kMaxAnchors << " --anchor landmarks are supported\n";
+            if (const auto error = Scanner::AddUserAnchor(options.scan, std::move(anchor))) {
+                std::cerr << *error << '\n';
                 return false;
             }
-            anchorsFromUser = true;
-            options.scan.anchors.push_back(std::move(anchor));
         } else if (arg == "--values") {
             options.values = true;
         } else if (arg == "--dump-skipped") {

@@ -133,6 +133,12 @@
     <ClInclude Include="MemoryScan.hpp" />
     <ClInclude Include="Output.hpp" />
     <ClInclude Include="Process.hpp" />
+    <ClInclude Include="FlagList.hpp" />
+    <ClInclude Include="HexDump.hpp" />
+    <ClInclude Include="Inspect.hpp" />
+    <ClInclude Include="LayoutFinder.hpp" />
+    <ClInclude Include="PeSections.hpp" />
+    <ClInclude Include="ScanTypes.hpp" />
     <ClInclude Include="Scanner.hpp" />
   </ItemGroup>
   <ItemGroup>

@@ -15,6 +15,12 @@
     <ClInclude Include="MemoryScan.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Output.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Process.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="FlagList.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="HexDump.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="Inspect.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="LayoutFinder.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="PeSections.hpp"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="ScanTypes.hpp"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="Scanner.hpp"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>

@@ -92,24 +92,52 @@ struct Meta {
     return "unknown";
 }
 
-[[nodiscard]] inline std::string JsonEscape(const std::string& text) {
+// Length (2-4) of the valid UTF-8 multi-byte sequence starting at text[i], or 0 if there is none
+// (stray or missing continuation byte, overlong form, surrogate, beyond U+10FFFF).
+[[nodiscard]] inline std::size_t Utf8SequenceLength(std::string_view text, std::size_t i) {
+    const auto byte = [&](std::size_t k) { return static_cast<unsigned char>(text[k]); };
+    const unsigned char lead = byte(i);
+    const std::size_t length = lead >= 0xC2 && lead <= 0xDF   ? 2
+                               : lead >= 0xE0 && lead <= 0xEF ? 3
+                               : lead >= 0xF0 && lead <= 0xF4 ? 4
+                                                              : 0;
+    if (length == 0 || text.size() - i < length) return 0;
+    for (std::size_t k = 1; k < length; ++k) {
+        if ((byte(i + k) & 0xC0) != 0x80) return 0;
+    }
+    const unsigned char second = byte(i + 1);
+    if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second > 0x9F) ||
+        (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second > 0x8F))
+        return 0;
+    return length;
+}
+
+// Escapes `text` for a JSON string. The text comes from another process, so it may not be UTF-8:
+// every invalid byte is written as \u00XX, which keeps the file valid and the byte value visible.
+[[nodiscard]] inline std::string JsonEscape(std::string_view text) {
     std::string out;
     out.reserve(text.size());
-    for (const unsigned char c : text) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (c < 0x20) {
-                    char escaped[8];
-                    std::snprintf(escaped, sizeof(escaped), "\\u%04X", c);
-                    out += escaped;
-                } else {
-                    out += static_cast<char>(c);
-                }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c == '"') {
+            out += "\\\"";
+        } else if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (c >= 0x20 && c < 0x80) {
+            out += static_cast<char>(c);
+        } else if (const std::size_t length = c >= 0x80 ? Utf8SequenceLength(text, i) : 0; length != 0) {
+            out.append(text.substr(i, length));
+            i += length - 1;
+        } else {
+            char escaped[8];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04X", static_cast<unsigned>(c));
+            out += escaped;
         }
     }
     return out;
@@ -122,6 +150,14 @@ struct Meta {
         if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
     }
     if (id.empty() || std::isdigit(static_cast<unsigned char>(id.front()))) id.insert(id.begin(), '_');
+    return id;
+}
+
+// MakeIdentifier(name), with "_2", "_3"... appended until it is not in `used`; records the result.
+[[nodiscard]] inline std::string UniqueIdentifier(const std::string& name, std::set<std::string>& used) {
+    const std::string base = MakeIdentifier(name);
+    std::string id = base;
+    for (int suffix = 2; !used.insert(id).second; ++suffix) id = base + '_' + std::to_string(suffix);
     return id;
 }
 
@@ -195,8 +231,7 @@ struct Meta {
 
     std::set<std::string> usedIdentifiers;
     for (const auto& [name, rva] : dump.flags) {
-        const std::string id = MakeIdentifier(name);
-        if (!usedIdentifiers.insert(id).second) continue;  // sanitised name collided
+        const std::string id = UniqueIdentifier(name, usedIdentifiers);
         out << "        inline constexpr std::uintptr_t " << id << " = " << hex(rva) << ";\n";
     }
     out << "    }\n"
